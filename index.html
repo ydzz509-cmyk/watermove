@@ -1,0 +1,228 @@
+```html
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>终极兼容版-图片去水印</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; text-align: center; background: #eee; padding: 20px; }
+        .box { background: white; max-width: 900px; margin: 0 auto; padding: 20px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        
+        /* 按钮样式 */
+        .btn-group { display: flex; justify-content: center; gap: 15px; margin: 20px 0; flex-wrap: wrap; }
+        button { padding: 12px 24px; border: none; border-radius: 6px; font-size: 16px; cursor: pointer; color: white; transition: 0.2s; font-weight: bold;}
+        button:disabled { background: #ccc !important; cursor: wait; }
+        .btn-upload { background: #0984e3; }
+        .btn-reset { background: #d63031; }
+        .btn-run { background: #00b894; }
+        
+        /* 状态条 */
+        #status { font-weight: bold; margin-bottom: 15px; color: #e17055; }
+        .ready { color: #00b894 !important; }
+
+        /* 画布区域 */
+        .canvas-wrapper { position: relative; border: 4px solid #ddd; display: inline-block; font-size: 0; margin-top: 10px; max-width: 100%; }
+        canvas { max-width: 100%; height: auto; touch-action: none; cursor: crosshair; }
+
+        .hidden { display: none; }
+        
+        /* 结果展示 */
+        #resultArea { margin-top: 30px; border-top: 2px dashed #ccc; padding-top: 20px; display: none; }
+        #resultImg { max-width: 100%; border: 2px solid #00b894; }
+    </style>
+</head>
+<body>
+
+<div class="box">
+    <h2>🎨 图片去水印 (终极兼容版)</h2>
+    <div id="status">⏳ 正在初始化算法库... (请等待变成绿色)</div>
+
+    <div class="btn-group">
+        <input type="file" id="fileInput" accept="image/*" class="hidden">
+        <button class="btn-upload" onclick="document.getElementById('fileInput').click()">1. 上传图片</button>
+        <button class="btn-reset" onclick="resetCanvas()">重置画笔</button>
+        <button class="btn-run" id="processBtn" onclick="runInpaint()" disabled>2. 开始去水印</button>
+    </div>
+
+    <div>
+        <label>🖊️ 画笔粗细: <span id="brushVal">20</span></label>
+        <input type="range" id="brushSize" min="5" max="50" value="20" oninput="document.getElementById('brushVal').innerText=this.value">
+    </div>
+    
+    <p style="color:#888; font-size:12px">提示：上传后涂抹红色区域，然后点击开始</p>
+
+    <!-- 绘图区 -->
+    <div class="canvas-wrapper" id="canvasWrapper" style="display:none;">
+        <canvas id="displayCanvas"></canvas>
+    </div>
+
+    <!-- 结果区 -->
+    <div id="resultArea">
+        <h3>✨ 处理成功：</h3>
+        <img id="resultImg">
+        <br><br>
+        <a id="downLink" href="#" download="cleaned.jpg">
+            <button style="background:#6c5ce7">⬇️ 保存图片</button>
+        </a>
+    </div>
+</div>
+
+<!-- 隐藏的数据源 -->
+<canvas id="srcCanvas" class="hidden"></canvas>
+<canvas id="maskCanvas" class="hidden"></canvas>
+
+<!-- 核心算法库 -->
+<script async src="https://docs.opencv.org/4.5.5/opencv.js" onload="onReady()"></script>
+
+<script>
+    let isReady = false;
+    let isDrawing = false;
+    
+    // 获取画布上下文
+    const displayCvs = document.getElementById('displayCanvas');
+    const displayCtx = displayCvs.getContext('2d');
+    const srcCvs = document.getElementById('srcCanvas'); // 存原图
+    const srcCtx = srcCvs.getContext('2d');
+    const maskCvs = document.getElementById('maskCanvas'); // 存蒙版
+    const maskCtx = maskCvs.getContext('2d');
+
+    // 1. 初始化状态
+    function onReady() {
+        isReady = true;
+        document.getElementById('status').innerText = "✅ 系统准备就绪";
+        document.getElementById('status').className = "ready";
+    }
+
+    // 2. 上传图片逻辑
+    document.getElementById('fileInput').addEventListener('change', (e) => {
+        if (!e.target.files[0]) return;
+        const url = URL.createObjectURL(e.target.files[0]);
+        const img = new Image();
+        img.src = url;
+        img.onload = () => {
+            // 限制尺寸防止崩溃 (最大宽度 800)
+            const maxW = 800;
+            let w = img.width, h = img.height;
+            if (w > maxW) { h = Math.round(h * (maxW / w)); w = maxW; }
+
+            // 统一设置尺寸
+            [displayCvs, srcCvs, maskCvs].forEach(c => { c.width = w; c.height = h; });
+
+            // 绘制底图
+            srcCtx.drawImage(img, 0, 0, w, h);     // 干净原图
+            displayCtx.drawImage(img, 0, 0, w, h); // 展示图
+            
+            // 初始化蒙版为黑色
+            maskCtx.fillStyle = "black";
+            maskCtx.fillRect(0, 0, w, h);
+
+            document.getElementById('canvasWrapper').style.display = 'inline-block';
+            document.getElementById('resultArea').style.display = 'none';
+            if(isReady) document.getElementById('processBtn').disabled = false;
+        };
+    });
+
+    // 3. 画笔交互 (涂抹)
+    function getPos(e) {
+        const r = displayCvs.getBoundingClientRect();
+        return {
+            x: (e.clientX - r.left) * (displayCvs.width / r.width),
+            y: (e.clientY - r.top) * (displayCvs.height / r.height)
+        };
+    }
+
+    displayCvs.addEventListener('mousedown', e => { isDrawing = true; draw(e); });
+    displayCvs.addEventListener('mousemove', draw);
+    window.addEventListener('mouseup', () => { isDrawing = false; displayCtx.beginPath(); maskCtx.beginPath(); });
+
+    function draw(e) {
+        if (!isDrawing) return;
+        const pos = getPos(e);
+        const size = document.getElementById('brushSize').value;
+
+        // 用户层：画红
+        displayCtx.lineWidth = size;
+        displayCtx.lineCap = 'round';
+        displayCtx.strokeStyle = "rgba(255,0,0,0.5)";
+        displayCtx.lineTo(pos.x, pos.y);
+        displayCtx.stroke();
+        displayCtx.beginPath();
+        displayCtx.moveTo(pos.x, pos.y);
+
+        // 数据层：画白
+        maskCtx.lineWidth = size;
+        maskCtx.lineCap = 'round';
+        maskCtx.strokeStyle = "white";
+        maskCtx.lineTo(pos.x, pos.y);
+        maskCtx.stroke();
+        maskCtx.beginPath();
+        maskCtx.moveTo(pos.x, pos.y);
+    }
+
+    function resetCanvas() {
+        if (srcCvs.width > 0) {
+            displayCtx.drawImage(srcCvs, 0, 0); // 恢复原图
+            maskCtx.fillStyle = "black";
+            maskCtx.fillRect(0, 0, maskCvs.width, maskCvs.height); // 清空蒙版
+        }
+    }
+
+    // 4. 核心处理 (不使用 imread，改用 matFromImageData)
+    function runInpaint() {
+        if (!isReady) return alert("算法库未加载，请刷新页面");
+        const btn = document.getElementById('processBtn');
+        btn.innerText = "正在计算...";
+        btn.disabled = true;
+
+        setTimeout(() => {
+            try {
+                // --- 关键修改：直接获取像素数据，不通过 ID 查找 ---
+                // 1. 获取原图数据 (RGBA)
+                let srcData = srcCtx.getImageData(0, 0, srcCvs.width, srcCvs.height);
+                let srcMat = cv.matFromImageData(srcData);
+
+                // 2. 获取蒙版数据 (RGBA)
+                let maskData = maskCtx.getImageData(0, 0, maskCvs.width, maskCvs.height);
+                let maskMat = cv.matFromImageData(maskData);
+                
+                let dstMat = new cv.Mat();
+
+                // 3. 格式转换
+                // Canvas 默认是 RGBA (4通道)，去水印算法喜欢 RGB (3通道)
+                cv.cvtColor(srcMat, srcMat, cv.COLOR_RGBA2RGB, 0);
+                
+                // 蒙版转为单通道灰度图
+                cv.cvtColor(maskMat, maskMat, cv.COLOR_RGBA2GRAY, 0);
+                // 确保蒙版只有黑白 (阈值处理)
+                cv.threshold(maskMat, maskMat, 100, 255, cv.THRESH_BINARY);
+
+                // 4. 执行修补算法 (Radius = 3)
+                cv.inpaint(srcMat, maskMat, dstMat, 3, cv.INPAINT_TELEA);
+
+                // 5. 显示结果 (使用 imshow 会自动创建 Canvas，我们这里手动转回 Image 方便下载)
+                // 先显示在一个临时的 canvas 上
+                let tempCanvas = document.createElement('canvas');
+                cv.imshow(tempCanvas, dstMat);
+                
+                // 再放到 img 标签里
+                const resImg = document.getElementById('resultImg');
+                resImg.src = tempCanvas.toDataURL();
+                document.getElementById('downLink').href = resImg.src;
+                
+                document.getElementById('resultArea').style.display = 'block';
+
+                // 内存回收
+                srcMat.delete(); maskMat.delete(); dstMat.delete();
+            } catch (err) {
+                console.error(err);
+                alert("处理出错，可能是图片太大了。\n错误信息: " + err);
+            } finally {
+                btn.innerText = "2. 开始去水印";
+                btn.disabled = false;
+            }
+        }, 50); // 给 UI 渲染留点时间
+    }
+</script>
+</body>
+</html>
+```
